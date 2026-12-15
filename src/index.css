@@ -23,6 +23,16 @@
   ::-webkit-scrollbar-thumb:hover {
     background: #3b0764;
   }
+
+  /* Accessible focus indicators for keyboard navigation */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #06b6d4 !important;
+    outline-offset: 2px !important;
+  }
 }
 
 /* Custom Glassmorphism utilities */

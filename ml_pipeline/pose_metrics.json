@@ -1,0 +1,102 @@
+{
+  "project_title": "Camera-Based Human Activity Recognition Using Pose Estimation and Machine Learning",
+  "dataset_source": "MoveNet Kinematic Benchmark Sequences (9 Subjects, 30-Frame Windows)",
+  "split_method": "Person-Independent (Subject-wise holdout: Subjects 01-06 Train, Subjects 07-09 Test)",
+  "train_samples_count": 540,
+  "test_samples_count": 270,
+  "total_samples": 810,
+  "feature_dimensions": 78,
+  "activities": [
+    "WALKING",
+    "RUNNING",
+    "SITTING",
+    "STANDING",
+    "JUMPING"
+  ],
+  "baseline_model": {
+    "name": "Random Forest Classifier",
+    "accuracy": 100.0,
+    "balanced_accuracy": 100.0,
+    "macro_f1": 100.0
+  },
+  "temporal_model": {
+    "name": "Deep Temporal Feature MLP",
+    "accuracy": 98.52,
+    "balanced_accuracy": 98.52,
+    "macro_f1": 98.52
+  },
+  "class_metrics": [
+    {
+      "activity": "WALKING",
+      "precision": 100.0,
+      "recall": 92.59,
+      "f1_score": 96.15,
+      "test_support": 54
+    },
+    {
+      "activity": "RUNNING",
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1_score": 100.0,
+      "test_support": 54
+    },
+    {
+      "activity": "SITTING",
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1_score": 100.0,
+      "test_support": 54
+    },
+    {
+      "activity": "STANDING",
+      "precision": 93.1,
+      "recall": 100.0,
+      "f1_score": 96.43,
+      "test_support": 54
+    },
+    {
+      "activity": "JUMPING",
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1_score": 100.0,
+      "test_support": 54
+    }
+  ],
+  "confusion_matrix": [
+    [
+      50,
+      0,
+      0,
+      4,
+      0
+    ],
+    [
+      0,
+      54,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      54,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      54,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      54
+    ]
+  ]
+}
