@@ -2704,10 +2704,10 @@ export default function App() {
                       </div>
                     </div>
                     <div className="flex items-center space-x-3">
-                      <UserCheck className="w-5 h-5 text-cyan-400 shrink-0" />
+                      <Mail className="w-5 h-5 text-cyan-400 shrink-0" />
                       <div>
                         <span className="font-bold text-white block">Jerin W.</span>
-                        <p className="text-xs text-slate-400">Team Member • AI &amp; Pose Estimation</p>
+                        <p className="text-xs text-cyan-400">williamsjerin083@gmail.com</p>
                       </div>
                     </div>
                     <div className="flex items-center space-x-3">
