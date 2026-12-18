@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { 
   Activity, Cpu, Eye, Sliders, Tv, Send, 
   Mic, MicOff, Lock, Layers, TrendingUp, 
@@ -12,10 +12,12 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
   Legend
 } from 'recharts';
-import MlPipelineViewer from './components/MlPipelineViewer';
-import AuthModal from './components/AuthModal';
-import UserDashboard from './components/UserDashboard';
 import { supabase, isSupabaseConfigured, insertUserActivityRecord } from './lib/supabaseClient';
+import { ensureMoveNetLoaded } from './lib/loadMoveNet';
+
+const MlPipelineViewer = lazy(() => import('./components/MlPipelineViewer'));
+const AuthModal = lazy(() => import('./components/AuthModal'));
+const UserDashboard = lazy(() => import('./components/UserDashboard'));
 
 const VALID_TABS = ['home', 'pipeline', 'about', 'solutions', 'live', 'dashboard', 'research', 'contact'];
 
@@ -560,22 +562,31 @@ export default function App() {
     return () => stopWebcam();
   }, [useWebcam, activeTab, addNotification, stopWebcam]);
 
-  // MoveNet Detector Loading logic
+  // MoveNet Detector Loading logic (lazy-loaded on demand when webcam is enabled)
   useEffect(() => {
+    let cancelled = false;
+
     const loadDetector = async () => {
-      if (window.poseDetection && window.tf && !detectorRef.current) {
-        try {
-          setModelLoading(true);
-          await window.tf.ready();
-          const detector = await window.poseDetection.createDetector(
-            window.poseDetection.SupportedModels.MoveNet,
-            { modelType: window.poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
-          );
-          detectorRef.current = detector;
-          setModelLoading(false);
-          addNotification('info', 'MoveNet SinglePose Model loaded via WebGL!');
-        } catch (err) {
-          console.error("Failed to load MoveNet model: ", err);
+      if (detectorRef.current) return;
+      try {
+        setModelLoading(true);
+        await ensureMoveNetLoaded();
+        if (cancelled) return;
+        await window.tf.ready();
+        const detector = await window.poseDetection.createDetector(
+          window.poseDetection.SupportedModels.MoveNet,
+          { modelType: window.poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
+        );
+        if (cancelled) {
+          detector.dispose?.();
+          return;
+        }
+        detectorRef.current = detector;
+        setModelLoading(false);
+        addNotification('info', 'MoveNet SinglePose Model loaded via WebGL!');
+      } catch (err) {
+        console.error("Failed to load MoveNet model: ", err);
+        if (!cancelled) {
           setModelLoading(false);
           addNotification('error', 'Failed to initialize MoveNet detector.');
         }
@@ -585,11 +596,17 @@ export default function App() {
     if (useWebcam && activeTab === 'live' && !detectorRef.current) {
       loadDetector();
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [useWebcam, activeTab, addNotification]);
 
   // Physical geometry-based heuristics mapping skeleton joints to HAR states
-  const classifyKinematics = useCallback((keypoints) => {
+  const classifyKinematics = useCallback((keypoints, frameWidth = 640, frameHeight = 480) => {
     const minConfidence = 0.25;
+    const safeWidth = Math.max(1, frameWidth || 640);
+    const safeHeight = Math.max(1, frameHeight || 480);
     const nose = keypoints[0];
     const lShoulder = keypoints[5];
     const rShoulder = keypoints[6];
@@ -609,15 +626,15 @@ export default function App() {
     const torsoHeight = Math.max(25, Math.abs(hipY - shoulderY));
 
     const normalizeJoint = (joint) => joint ? {
-      x: joint.x / 640,
-      y: joint.y / 480,
+      x: joint.x / safeWidth,
+      y: joint.y / safeHeight,
       score: joint.score || 0
     } : null;
 
     const normHead = normalizeJoint(nose);
     const normLAnkle = normalizeJoint(lAnkle);
     const normRAnkle = normalizeJoint(rAnkle);
-    const normHip = { x: ((lHip.x + rHip.x) / 2) / 640, y: hipY / 480 };
+    const normHip = { x: ((lHip.x + rHip.x) / 2) / safeWidth, y: hipY / safeHeight };
 
     const calculateAngleDeg = (a, b, c) => {
       if (!a || !b || !c) return null;
@@ -634,6 +651,7 @@ export default function App() {
     const validAngles = [lKneeAngle, rKneeAngle].filter((val) => typeof val === 'number');
     const meanKneeAngle = validAngles.length ? validAngles.reduce((a, b) => a + b, 0) / validAngles.length : null;
 
+    // 0° = vertical/upright, 90° = horizontal/lying flat
     const torsoVector = { x: (rShoulder.x + lShoulder.x) / 2 - (rHip.x + lHip.x) / 2, y: shoulderY - hipY };
     const torsoTiltDeg = Math.abs(Math.atan2(Math.abs(torsoVector.x), Math.abs(torsoVector.y) + 1e-5) * (180 / Math.PI));
 
@@ -643,15 +661,20 @@ export default function App() {
     ].filter((val) => typeof val === 'number');
     const meanKneeOffset = kneeOffsets.length ? kneeOffsets.reduce((a, b) => a + b, 0) / kneeOffsets.length : null;
 
+    const nowMs = Date.now();
     const prevSample = poseHistoryRef.current.at(-1);
-    const headVelocityY = prevSample && normHead ? (normHead.y - prevSample.headY) : 0;
+    const dtSec = prevSample ? Math.max(0.016, (nowMs - prevSample.time) / 1000) : 0.04;
+    // Normalized screen heights per second (positive = downward motion in image coordinates)
+    const headVelocityY = prevSample && normHead ? (normHead.y - prevSample.headY) / dtSec : 0;
+    const hipVelocityY = prevSample ? (normHip.y - prevSample.hipY) / dtSec : 0;
     const poseQuality = keypoints.reduce((acc, kp) => acc + (kp.score || 0), 0) / keypoints.length;
 
     const currentSample = {
-      time: Date.now(),
+      time: nowMs,
       headY: normHead ? normHead.y : 0,
       headVelocityY,
       hipY: normHip.y,
+      hipVelocityY,
       lAnkle: normLAnkle,
       rAnkle: normRAnkle,
       torsoTilt: torsoTiltDeg,
@@ -688,6 +711,17 @@ export default function App() {
     const verticalHipRange = Math.max(...windowSlice.map((entry) => entry.hipY)) -
       Math.min(...windowSlice.map((entry) => entry.hipY));
     const meanHeadSpeed = mean(windowSlice.map((entry) => Math.abs(entry.headVelocityY)));
+    const meanDownwardHeadVel = mean(windowSlice.map((entry) => Math.max(0, entry.headVelocityY)));
+    const peakDownwardHeadVel = Math.max(...windowSlice.map((entry) => entry.headVelocityY));
+    const peakDownwardHipVel = Math.max(...windowSlice.map((entry) => entry.hipVelocityY));
+    const headDrop = Math.max(
+      0,
+      windowSlice.at(-1).headY - Math.min(...nextHistory.map((entry) => entry.headY))
+    );
+    const hipDrop = Math.max(
+      0,
+      windowSlice.at(-1).hipY - Math.min(...nextHistory.map((entry) => entry.hipY))
+    );
 
     const publishCandidate = (activity, heatmap) => {
       const history = [...candidateHistoryRef.current, activity].slice(-5);
@@ -730,6 +764,21 @@ export default function App() {
       }
     };
 
+    // Check experimental fall heuristic FIRST so rapid drops into a horizontal pose
+    // are not masked by ankle movement or posture checks.
+    // torsoTilt > 55° = leaning strongly / horizontal (0° = upright, 90° = flat)
+    const horizontalPoseRatio = windowSlice.filter((entry) => entry.torsoTilt > 55).length / windowSlice.length;
+    const rapidDownwardMotion =
+      headDrop >= 0.14 ||
+      hipDrop >= 0.12 ||
+      (meanDownwardHeadVel || 0) >= 0.25 ||
+      peakDownwardHeadVel >= 0.55 ||
+      peakDownwardHipVel >= 0.45;
+    if (horizontalPoseRatio >= 0.6 && rapidDownwardMotion) {
+      publishCandidate('falling', 95);
+      return;
+    }
+
     const visibleAnkleCount = windowSlice.filter(
       (entry) => (entry.lAnkle?.score || 0) > minConfidence || (entry.rAnkle?.score || 0) > minConfidence
     ).length;
@@ -753,7 +802,7 @@ export default function App() {
       return;
     }
 
-    const stablePosture = verticalHipRange < 0.16 && (meanHeadSpeed || 0) < 0.12;
+    const stablePosture = verticalHipRange < 0.16 && (meanHeadSpeed || 0) < 0.45;
     const sittingByAngle = meanKneeAngle !== null && meanKneeAngle < 138;
     const sittingByHeight = meanKneeOffset !== null && meanKneeOffset < 0.12;
     const standingByAngle = meanKneeAngle !== null && meanKneeAngle > 154;
@@ -766,12 +815,6 @@ export default function App() {
     if (stablePosture && (standingByAngle || standingByHeight) &&
         !(sittingByAngle && sittingByHeight)) {
       publishCandidate('standing', 45);
-      return;
-    }
-
-    const horizontalPoseRatio = windowSlice.filter((entry) => entry.torsoTilt < 30).length / windowSlice.length;
-    if (horizontalPoseRatio > 0.7 && (meanHeadSpeed || 0) > 0.2) {
-      publishCandidate('falling', 30);
       return;
     }
 
@@ -793,13 +836,14 @@ export default function App() {
         try {
           const poses = await detectorRef.current.estimatePoses(videoRef.current);
           if (poses && poses.length > 0) {
-            const width = videoRef.current.width || 640;
+            const width = videoRef.current.videoWidth || videoRef.current.width || 640;
+            const height = videoRef.current.videoHeight || videoRef.current.height || 480;
             const flippedKeypoints = poses[0].keypoints.map(kp => ({
                ...kp,
                x: width - kp.x
             }));
             latestPoseRef.current = { ...poses[0], keypoints: flippedKeypoints };
-            classifyKinematics(flippedKeypoints);
+            classifyKinematics(flippedKeypoints, width, height);
           }
         } catch (err) {
           console.error("Pose estimation error: ", err);
@@ -2199,12 +2243,18 @@ export default function App() {
             
             {/* Authenticated User Personal Dashboard vs Auth Required Gate */}
             {currentUser ? (
-              <UserDashboard 
-                user={currentUser} 
-                onSignOut={handleSignOut} 
-                localLogs={trackingLogs}
-                onNotification={addNotification}
-              />
+              <Suspense fallback={
+                <div className="p-8 rounded-3xl border border-white/10 bg-[#0d0929]/60 text-center text-sm text-slate-300">
+                  Loading your personal dashboard…
+                </div>
+              }>
+                <UserDashboard 
+                  user={currentUser} 
+                  onSignOut={handleSignOut} 
+                  localLogs={trackingLogs}
+                  onNotification={addNotification}
+                />
+              </Suspense>
             ) : (
               <div className="p-8 sm:p-12 rounded-3xl border border-white/10 bg-gradient-to-b from-[#0d0929]/90 to-[#05021a]/90 backdrop-blur-2xl text-center max-w-2xl mx-auto space-y-6 shadow-2xl">
                 <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-cyan-500/20 to-purple-500/20 border border-cyan-500/40 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_25px_rgba(6,182,212,0.2)]">
@@ -2736,7 +2786,13 @@ export default function App() {
         {/* ==================== PAGE: PYTHON ML PIPELINE ==================== */}
         {activeTab === 'pipeline' && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-            <MlPipelineViewer />
+            <Suspense fallback={
+              <div className="p-8 rounded-3xl border border-white/10 bg-[#0d0929]/60 text-center text-sm text-slate-300">
+                Loading ML Pipeline Viewer…
+              </div>
+            }>
+              <MlPipelineViewer />
+            </Suspense>
           </div>
         )}
 
@@ -2947,16 +3003,20 @@ export default function App() {
 
 
       {/* ==================== SUPABASE MULTI-USER AUTH MODAL ==================== */}
-      <AuthModal
-        key={`${showAuthModal}-${authModalMode}`}
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        initialMode={authModalMode}
-        onAuthSuccess={(user) => {
-          setCurrentUser(user);
-          addNotification('info', `Authenticated as ${user.email}`);
-        }}
-      />
+      {showAuthModal && (
+        <Suspense fallback={null}>
+          <AuthModal
+            key={`${showAuthModal}-${authModalMode}`}
+            isOpen={showAuthModal}
+            onClose={() => setShowAuthModal(false)}
+            initialMode={authModalMode}
+            onAuthSuccess={(user) => {
+              setCurrentUser(user);
+              addNotification('info', `Authenticated as ${user.email}`);
+            }}
+          />
+        </Suspense>
+      )}
 
     </div>
   );
